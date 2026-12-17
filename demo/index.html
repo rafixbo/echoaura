@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EchoAura — Multi-Bluetooth Audio Broadcast</title>
+<meta name="description" content="Broadcast PC audio to many Bluetooth devices at once. Per-device app routing, volume and delay sync, in a Material 3 desktop app.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.json">
+<meta property="og:title" content="EchoAura">
+<meta property="og:description" content="One PC. Every headset. Same sound, in sync.">
+<meta property="og:image" content="social-preview.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="icon.svg" alt="" width="40" height="40"><div><h1>EchoAura</h1><p>Multi-Bluetooth audio broadcast</p></div></div>
+  <div class="top-actions">
+    <span id="modeChip" class="chip">Simulation demo</span>
+    <button id="themeBtn" class="icon-btn" aria-label="Toggle dark and light theme"></button>
+  </div>
+</header>
+<main>
+  <section class="hero card">
+    <div>
+      <h2>One PC. Every headset.<br>Same sound, in sync.</h2>
+      <p>Connect many Bluetooth audio devices and broadcast to all of them smoothly — or send a different app to each device. Every device gets its own volume and delay.</p>
+      <div class="hero-actions">
+        <button id="broadcastBtn" class="btn filled">Start broadcast</button>
+        <button id="alignBtn" class="btn tonal">Auto-align delay</button>
+        <button id="refreshBtn" class="btn outlined">Refresh devices</button>
+      </div>
+      <p id="statusLine" class="status" role="status">Ready. Enable devices below, then start broadcast.</p>
+      <p id="warningLine" class="warning" hidden></p>
+    </div>
+    <div class="orb-wrap" aria-hidden="true"><div class="orb"></div><div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div></div>
+  </section>
+
+  <section class="grid stats" aria-label="Broadcast status">
+    <article class="card stat"><span>Enabled devices</span><strong id="statDevices">0</strong></article>
+    <article class="card stat"><span>Bluetooth streams</span><strong id="statBt">0</strong></article>
+    <article class="card stat"><span>Sync spread</span><strong id="statSync">0 ms</strong></article>
+    <article class="card stat"><span>Sync quality</span><strong id="statQuality">—</strong></article>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h3>Devices</h3><label class="master">Master volume <input id="masterVolume" type="range" min="0" max="100" value="90" aria-label="Master volume"></label></div>
+    <div id="deviceList" class="device-grid"></div>
+    <p class="hint">Per device: enable, source (all PC sound or one app), volume, mute and delay compensation for Bluetooth latency.</p>
+  </section>
+
+  <section class="grid two">
+    <article class="card">
+      <h3>Scenes</h3>
+      <div id="sceneList" class="scene-list"></div>
+    </article>
+    <article class="card">
+      <h3>Routing</h3>
+      <div id="routeList" class="route-list"></div>
+      <p class="hint">Browser tabs: Chromium tabs with active audio can often be separated by process. Firefox mixes tabs, so route the whole browser.</p>
+    </article>
+  </section>
+
+  <section class="card">
+    <h3>Buffer profile</h3>
+    <div class="segmented" role="group" aria-label="Buffer profile">
+      <button data-profile="latency">Latency</button>
+      <button data-profile="balanced" class="active">Balanced</button>
+      <button data-profile="stable">Stable</button>
+    </div>
+    <p id="bufferHint" class="hint">Balanced: recommended for Bluetooth broadcast.</p>
+  </section>
+</main>
+<footer>EchoAura is open source (MIT). Demo data is simulated and labelled; the desktop app talks to real devices.</footer>
+<script src="app.js"></script>
+</body>
+</html>
