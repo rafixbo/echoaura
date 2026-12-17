@@ -71,13 +71,13 @@ namespace EchoAuraHelper
 
         static List<string> ListDevices()
         {
-            var result = new List<string>();
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            List<string> result = new List<string>();
+            IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
             IMMDeviceCollection collection;
             // eRender = 0, DEVICE_STATE_ACTIVE = 1
             if (enumerator.EnumAudioEndpoints(0, 1, out collection) != 0) return result;
             uint count; collection.GetCount(out count);
-            var nameKey = new PropertyKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
+            PropertyKey nameKey = new PropertyKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
             for (uint i = 0; i < count; i++)
             {
                 IMMDevice device; collection.Item(i, out device);
@@ -98,11 +98,11 @@ namespace EchoAuraHelper
         static int Main(string[] args)
         {
             string action = args.Length > 0 ? args[0] : "status";
-            var sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder();
             switch (action)
             {
                 case "list-devices":
-                    sb.Append("{\"devices\":[").Append(string.Join(",", ListDevices())).Append("]}");
+                    sb.Append("{\"devices\":[").Append(string.Join(",", ListDevices().ToArray())).Append("]}");
                     break;
                 case "list-apps":
                     // Session enumeration (IAudioSessionManager2) feeds per-app routing;

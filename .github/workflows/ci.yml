@@ -23,7 +23,7 @@ jobs:
       - name: Build WASAPI helper
         shell: pwsh
         run: |
-          $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Recurse -Filter csc.exe | Select-Object -First 1
+          $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Recurse -Filter csc.exe | Sort-Object FullName -Descending | Select-Object -First 1
           & $csc.FullName /nologo /out:EchoAuraHelper.exe native\windows\EchoAuraHelper.cs
           .\EchoAuraHelper.exe status
           .\EchoAuraHelper.exe list-devices
