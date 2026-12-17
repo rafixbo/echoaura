@@ -24,6 +24,6 @@ jobs:
         shell: pwsh
         run: |
           $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Recurse -Filter csc.exe | Select-Object -First 1
-          & $csc.FullName /nologo /out:EchoAuraHelper.exe native/windows/EchoAuraHelper.cs
+          & $csc.FullName /nologo /out:EchoAuraHelper.exe native\windows\EchoAuraHelper.cs
           .\EchoAuraHelper.exe status
           .\EchoAuraHelper.exe list-devices

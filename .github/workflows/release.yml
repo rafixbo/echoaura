@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
         run: |
           $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Recurse -Filter csc.exe | Select-Object -First 1
-          & $csc.FullName /nologo /out:native/windows/EchoAuraHelper.exe native/windows/EchoAuraHelper.cs
+          & $csc.FullName /nologo /out:native\windows\EchoAuraHelper.exe native\windows\EchoAuraHelper.cs
       - run: npx electron-builder ${{ matrix.args }} --publish never
       - uses: actions/upload-artifact@v4
         with:
