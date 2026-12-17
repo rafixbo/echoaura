@@ -1,1 +1,62 @@
-{"author":"rafixbo","build":{"appId":"io.github.rafixbo.echoaura","files":["src/**","demo/**","native/**","assets/**","package.json"],"linux":{"category":"AudioVideo","target":["AppImage","deb"]},"mac":{"category":"public.app-category.music","target":["dmg"]},"productName":"EchoAura","win":{"target":["nsis","portable"]}},"description":"Broadcast PC audio to many Bluetooth devices at once, with per-device routing, volume and delay sync. Material 3 desktop app.","devDependencies":{"electron":"^33.2.0","electron-builder":"^25.1.8"},"engines":{"node":">=20"},"license":"MIT","main":"src/main/main.js","name":"echoaura","scripts":{"build":"node scripts/build.js","demo":"node scripts/serve-demo.js","dist":"electron-builder","lint":"node scripts/lint.js","smoke":"node scripts/smoke.js","start":"electron .","test":"node --test tests/core.test.js","typecheck":"node scripts/typecheck.js"},"version":"1.0.0"}
+{
+  "author": {
+    "name": "rafixbo",
+    "email": "rafixbo@users.noreply.github.com"
+  },
+  "build": {
+    "appId": "io.github.rafixbo.echoaura",
+    "files": [
+      "src/**",
+      "demo/**",
+      "native/**",
+      "assets/**",
+      "package.json"
+    ],
+    "linux": {
+      "category": "AudioVideo",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "maintainer": "rafixbo <rafixbo@users.noreply.github.com>",
+      "icon": "assets/icon-512.png"
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        "dmg"
+      ],
+      "icon": "assets/icon-512.png"
+    },
+    "productName": "EchoAura",
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon-512.png"
+    }
+  },
+  "description": "Broadcast PC audio to many Bluetooth devices at once, with per-device routing, volume and delay sync. Material 3 desktop app.",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "name": "echoaura",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "demo": "node scripts/serve-demo.js",
+    "dist": "electron-builder",
+    "lint": "node scripts/lint.js",
+    "smoke": "node scripts/smoke.js",
+    "start": "electron .",
+    "test": "node --test tests/core.test.js",
+    "typecheck": "node scripts/typecheck.js"
+  },
+  "version": "1.0.0"
+}
