@@ -7,9 +7,19 @@ try { electron = require('electron'); } catch { electron = null; }
 const { BroadcastEngine } = require('../core/engine');
 const backends = require('../core/backends');
 const { JsonStore } = require('../core/store');
+const { WindowsHelperClient } = require('../core/windows-helper');
 
 const engine = new BroadcastEngine();
-let store = null; let combineModuleIndex = null;
+let store = null; let combineModuleIndex = null; let windowsHelper = null;
+function helperPath() {
+  // Packaged: helper ships via extraResources next to the app (not in asar).
+  if (electron && electron.app && electron.app.isPackaged) return path.join(process.resourcesPath, 'EchoAuraHelper.exe');
+  return path.join(__dirname, '..', '..', 'native', 'windows', 'EchoAuraHelper.exe');
+}
+function getWindowsHelper() {
+  if (!windowsHelper) windowsHelper = new WindowsHelperClient(helperPath());
+  return windowsHelper;
+}
 
 function run(cmd, args) {
   return new Promise((resolve, reject) => execFile(cmd, args, { timeout: 15000 }, (err, stdout, stderr) =>
@@ -21,8 +31,7 @@ async function listDevices() {
     return backends.parsePactlSinks(out).map(d => store ? store.recallDevice(d) : d);
   }
   if (process.platform === 'win32') {
-    const helper = path.join(__dirname, '..', '..', 'native', 'windows', 'EchoAuraHelper.exe');
-    const out = await run(helper, backends.windowsHelperArgs('list-devices'));
+    const out = await run(helperPath(), backends.windowsHelperArgs('list-devices'));
     return backends.parseWindowsDevices(out);
   }
   const out = await run('system_profiler', ['SPAudioDataType']);
@@ -31,8 +40,7 @@ async function listDevices() {
 async function listApps() {
   if (process.platform === 'linux') return backends.parsePactlSinkInputs(await run('pactl', ['list', 'sink-inputs']));
   if (process.platform === 'win32') {
-    const helper = path.join(__dirname, '..', '..', 'native', 'windows', 'EchoAuraHelper.exe');
-    return JSON.parse(await run(helper, backends.windowsHelperArgs('list-apps'))).apps || [];
+    return JSON.parse(await run(helperPath(), backends.windowsHelperArgs('list-apps'))).apps || [];
   }
   return [];
 }
@@ -57,15 +65,29 @@ function registerIpc(ipcMain) {
       await run(...[backends.linuxVolumeCommand(d)[0], backends.linuxVolumeCommand(d).slice(1)]).catch(() => {});
       await run(...[backends.linuxMuteCommand(d)[0], backends.linuxMuteCommand(d).slice(1)]).catch(() => {});
     }
+    if (process.platform === 'win32' && engine.running) getWindowsHelper().updateDevice(d);
     return d;
   });
   ipcMain.handle('echoaura:auto-align', () => engine.autoAlign());
   ipcMain.handle('echoaura:start', async () => {
+    let backend;
+    if (process.platform === 'win32') {
+      // Real helper first: only report running when WASAPI fan-out started.
+      const event = await getWindowsHelper().start(engine.devices);
+      backend = { mode: 'wasapi-loopback-fanout', devices: event.devices, skippedDefault: event.skippedDefault };
+    } else if (process.platform === 'linux') {
+      backend = await applyLinuxBroadcast();
+    } else {
+      backend = { mode: backends.platformCapabilities(process.platform).backend };
+    }
     engine.start();
-    const backend = process.platform === 'linux' ? await applyLinuxBroadcast() : { mode: backends.platformCapabilities(process.platform).backend };
     return { ...engine.status(), backend };
   });
-  ipcMain.handle('echoaura:stop', async () => { if (process.platform === 'linux') await stopLinuxBroadcast(); return engine.stop(); });
+  ipcMain.handle('echoaura:stop', async () => {
+    if (process.platform === 'linux') await stopLinuxBroadcast();
+    if (process.platform === 'win32') await getWindowsHelper().stop();
+    return engine.stop();
+  });
   ipcMain.handle('echoaura:status', () => ({ ...engine.status(), capabilities: backends.platformCapabilities(process.platform) }));
   ipcMain.handle('echoaura:settings', (_e, patch) => {
     if (patch) for (const [k, v] of Object.entries(patch)) store?.set(k, v);
@@ -94,4 +116,4 @@ if (electron && electron.app) {
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }
-module.exports = { engine, listDevices, listApps, registerIpc };
+module.exports = { engine, listDevices, listApps, registerIpc, helperPath };

@@ -90,3 +90,42 @@ test('engine stop',()=>{const e=new BroadcastEngine();e.setDevices([dev('a',{ena
 test('engine reconnect event',()=>{const e=new BroadcastEngine();e.setDevices([dev('a',{enabled:true})]);e.start();let seen=0;e.on('device-reconnected',()=>seen++);e.setDevices([dev('a',{enabled:true}),dev('b',{enabled:true})]);assert.equal(seen,1);});
 test('settings merge defaults',()=>assert.equal(S.mergeSettings({theme:'dark'}).bufferProfile,'balanced'));
 test('store remember recall',()=>{const fs=require('fs'),os=require('os'),path=require('path');const f=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'ea-')),'s.json');const st=new S.JsonStore(f);st.rememberDevice(dev('a',{enabled:true,volume:0.4}));assert.equal(new S.JsonStore(f).recallDevice(dev('a')).volume,0.4);});
+
+const WH=require('../src/core/windows-helper');
+const {EventEmitter}=require('node:events');
+test('windows start command only enabled connected',()=>{
+  const cmd=WH.buildStartCommand([dev('a',{enabled:true,volume:0.5,delayMs:30}),dev('b'),dev('c',{enabled:true,connected:false})]);
+  assert.deepEqual(cmd,{cmd:'start',devices:[{id:'a',volume:0.5,muted:false,delayMs:30}]});
+});
+test('windows start command requires a device',()=>assert.throws(()=>WH.buildStartCommand([dev('a')]),/enable at least one/));
+test('windows volume and delay commands',()=>{
+  assert.deepEqual(WH.buildVolumeCommand(dev('a',{volume:0.3,muted:true})),{cmd:'set-volume',id:'a',volume:0.3,muted:true});
+  assert.deepEqual(WH.buildDelayCommand(dev('a',{delayMs:120})),{cmd:'set-delay',id:'a',delayMs:120});
+});
+test('parse helper event',()=>{
+  assert.equal(WH.parseHelperEvent('{"event":"started","devices":["a"]}').event,'started');
+  assert.equal(WH.parseHelperEvent('not json'),null);
+  assert.equal(WH.parseHelperEvent('{"nope":1}'),null);
+});
+function fakeHelper(replyLines){
+  return (cmd,args)=>{
+    assert.deepEqual(args,['serve']);
+    const child=new EventEmitter();
+    child.stdout=new EventEmitter(); child.stdout.setEncoding=()=>{};
+    child.stderr=new EventEmitter(); child.stderr.setEncoding=()=>{};
+    child.stdin={write(line){ child.sent=(child.sent||[])+line;
+      for(const r of replyLines) setImmediate(()=>child.stdout.emit('data',r+'\n')); }};
+    child.kill=()=>{};
+    return child;
+  };
+}
+test('helper client start resolves on started event',async()=>{
+  const client=new WH.WindowsHelperClient('helper.exe',fakeHelper(['{"event":"ready"}','{"event":"started","devices":["a"],"skippedDefault":1}']));
+  const event=await client.start([dev('a',{enabled:true})]);
+  assert.deepEqual(event.devices,['a']);
+  assert.match(client.child.sent,/"cmd":"start"/);
+});
+test('helper client surfaces real helper errors',async()=>{
+  const client=new WH.WindowsHelperClient('helper.exe',fakeHelper(['{"event":"error","message":"only the Windows default output was enabled"}']));
+  await assert.rejects(()=>client.start([dev('a',{enabled:true})]),/default output/);
+});
