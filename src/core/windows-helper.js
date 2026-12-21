@@ -3,10 +3,51 @@
 // Pure builders/parsers here so they are headless-testable; the client wraps
 // a spawned child process and surfaces real helper errors (no fake success).
 const { spawn } = require('node:child_process');
+const { normalizeDevice } = require('./devices');
+
+// Decide exactly which endpoints get a render stream. This is the
+// double-sound guard, enforced again inside the native helper:
+// - one stream per physical device group (Stereo wins over Hands-Free),
+// - never a second copy to the Windows default device group: it already
+//   plays the original sound directly, a rendered copy is heard twice,
+// - virtual cable endpoints are capture sources, never render targets.
+// If the Windows default IS a virtual cable, capture is inaudible and every
+// enabled physical device gets exactly one copy (the clean setup).
+function planWindowsBroadcast(devices) {
+  const all = (devices || []).map(d => normalizeDevice(d));
+  const capture = all.find(d => d.isDefault) || null;
+  const skipped = [];
+  const byId = new Map();
+  for (const d of all.filter(d => d.enabled && d.connected)) {
+    if (byId.has(d.id)) { skipped.push({ id: d.id, name: d.name, reason: 'duplicate-endpoint' }); continue; }
+    byId.set(d.id, d);
+  }
+  const rank = { stereo: 0, standard: 1, 'hands-free': 2 };
+  const byGroup = new Map();
+  for (const d of byId.values()) {
+    const prev = byGroup.get(d.groupKey);
+    if (!prev) { byGroup.set(d.groupKey, d); continue; }
+    const keep = rank[d.endpointRole] < rank[prev.endpointRole] ? d : prev;
+    const drop = keep === d ? prev : d;
+    byGroup.set(d.groupKey, keep);
+    skipped.push({ id: drop.id, name: drop.name, reason: 'merged-sibling-endpoint' });
+  }
+  const targets = []; const direct = [];
+  for (const d of byGroup.values()) {
+    if (d.isVirtual) { skipped.push({ id: d.id, name: d.name, reason: 'virtual-endpoint-is-capture-source' }); continue; }
+    if (capture && !capture.isVirtual && d.groupKey === capture.groupKey) { direct.push(d); continue; }
+    targets.push(d);
+  }
+  return {
+    targets, direct, skipped,
+    capture: capture ? { id: capture.id, name: capture.name, isVirtual: capture.isVirtual } : null,
+    virtualCapture: !!(capture && capture.isVirtual),
+    audibleCapture: !!(capture && !capture.isVirtual && !direct.length),
+  };
+}
 
 function buildStartCommand(devices) {
-  const targets = (devices || [])
-    .filter(d => d.enabled && d.connected)
+  const targets = planWindowsBroadcast(devices).targets
     .map(d => ({
       id: d.id,
       volume: Math.min(1.5, Math.max(0, Number(d.volume) || 0)),
@@ -88,7 +129,14 @@ class WindowsHelperClient {
       try { this.send(command); } catch (err) { clearTimeout(timer); reject(err); }
     });
   }
-  async start(devices) { return this.request(buildStartCommand(devices), ['started']); }
+  async start(devices) {
+    // A second start while one is in flight must not open a second set of
+    // render streams to the same ears.
+    if (this.starting) return this.starting;
+    this.starting = this.request(buildStartCommand(devices), ['started'])
+      .finally(() => { this.starting = null; });
+    return this.starting;
+  }
   async stop() {
     if (!this.child) return { event: 'stopped' };
     return this.request({ cmd: 'stop' }, ['stopped'], 5000).catch(() => ({ event: 'stopped' }));
@@ -106,4 +154,4 @@ class WindowsHelperClient {
   }
 }
 
-module.exports = { buildStartCommand, buildVolumeCommand, buildDelayCommand, parseHelperEvent, WindowsHelperClient };
+module.exports = { planWindowsBroadcast, buildStartCommand, buildVolumeCommand, buildDelayCommand, parseHelperEvent, WindowsHelperClient };

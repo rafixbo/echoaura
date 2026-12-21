@@ -18,9 +18,20 @@
 // Audio path: IAudioClient loopback capture on the default render endpoint,
 // per-target IAudioClient render clients (Bluetooth A2DP endpoints included),
 // float32 conversion, linear resampling when formats differ, per-device gain,
-// mute and delay line. The default endpoint itself is skipped as a target:
-// rendering the loopback mix back into it would feed back on itself. Set the
-// Windows default output to speakers and enable the Bluetooth devices here.
+// mute and delay line.
+//
+// Double-sound guard (v1.2.0): one physical Bluetooth earbud exposes two
+// render endpoints, Stereo (A2DP) and Hands-Free (HFP). v1.1.0 skipped only
+// the exact default endpoint id, so the sibling endpoint of the same earbud
+// still received a delayed copy on top of the direct sound: heard twice.
+// Now endpoints are grouped by physical device, exactly one stream per group
+// is opened (Stereo preferred), and the capture (Windows default) group
+// never receives a copy because it already plays the original directly.
+// If the Windows default is a virtual cable endpoint, capture is inaudible
+// and every enabled physical device gets exactly one copy. EchoAura itself
+// cannot appear as a Windows output device without a signed virtual audio
+// driver; see docs/WINDOWS.md. Render sessions are named "EchoAura" so the
+// app shows in the Windows volume mixer while broadcasting.
 // No kernel driver, no admin rights. Built with csc (C# 5 compatible).
 using System;
 using System.Collections.Generic;
@@ -111,6 +122,16 @@ namespace EchoAuraHelper
     {
         int GetBuffer(uint numFrames, out IntPtr data);
         int ReleaseBuffer(uint numFrames, uint flags);
+    }
+
+    [Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl
+    {
+        int GetState(out int state);
+        int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+        int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr eventContext);
+        int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string path);
+        int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string path, IntPtr eventContext);
     }
 
     class WaveFormat
@@ -213,6 +234,45 @@ namespace EchoAuraHelper
         public string Id;
         public string Name;
         public bool IsDefault;
+        public string GroupKey { get { return Endpoint.GroupKey(Name); } }
+        public string Role { get { return Endpoint.Role(Name); } }
+        public bool IsVirtual { get { return Endpoint.IsVirtual(Name); } }
+    }
+
+    // Physical-device grouping, mirrored in src/core/devices.js.
+    static class Endpoint
+    {
+        public static bool IsVirtual(string name)
+        {
+            string n = (name ?? "").ToLowerInvariant();
+            return n.Contains("vb-audio") || n.Contains("virtual cable") ||
+                   n.Contains("cable input") || n.Contains("cable output") ||
+                   n.Contains("voicemeeter") || n.Contains("virtual audio") ||
+                   n.Contains("echoaura");
+        }
+        public static string Role(string name)
+        {
+            string n = (name ?? "").ToLowerInvariant();
+            if (n.Contains("hands-free") || n.Contains("hands free") ||
+                n.Contains("hfp") || n.Contains("ag audio")) return "hands-free";
+            if (n.Contains("stereo") || n.Contains("a2dp")) return "stereo";
+            return "standard";
+        }
+        public static int RoleRank(string role)
+        {
+            return role == "stereo" ? 0 : role == "standard" ? 1 : 2;
+        }
+        public static string GroupKey(string name)
+        {
+            string text = (name ?? "").Trim();
+            int open = text.IndexOf('(');
+            int close = text.LastIndexOf(')');
+            string core = open >= 0 && close > open ? text.Substring(open + 1, close - open - 1) : text;
+            core = Regex.Replace(core, @"\b(stereo|hands[- ]free( ag audio)?|ag audio|hfp|a2dp)\b", " ",
+                                 RegexOptions.IgnoreCase);
+            core = Regex.Replace(core, @"\s+", " ").Trim().ToLowerInvariant();
+            return core.Length > 0 ? core : text.ToLowerInvariant();
+        }
     }
 
     static class Devices
@@ -265,7 +325,10 @@ namespace EchoAuraHelper
                 if (i > 0) sb.Append(",");
                 sb.Append("{\"id\":\"").Append(Json.Escape(list[i].Id))
                   .Append("\",\"name\":\"").Append(Json.Escape(list[i].Name))
-                  .Append("\",\"connected\":true,\"isDefault\":").Append(list[i].IsDefault ? "true" : "false").Append("}");
+                  .Append("\",\"connected\":true,\"isDefault\":").Append(list[i].IsDefault ? "true" : "false")
+                  .Append(",\"groupKey\":\"").Append(Json.Escape(list[i].GroupKey))
+                  .Append("\",\"endpointRole\":\"").Append(list[i].Role)
+                  .Append("\",\"isVirtual\":").Append(list[i].IsVirtual ? "true" : "false").Append("}");
             }
             return sb.Append("]}").ToString();
         }
@@ -399,6 +462,7 @@ namespace EchoAuraHelper
         IntPtr captureEvent;
         Thread captureThread;
         volatile bool running;
+        volatile int generation;
 
         public void Emit(string json)
         {
@@ -440,6 +504,7 @@ namespace EchoAuraHelper
         public void Start(string commandJson)
         {
             Stop(silent: true);
+            int gen = ++generation;
             List<string> wanted = Json.GetObjects(commandJson, "devices");
             if (wanted.Count == 0) throw new Exception("no devices in start command");
             IMMDeviceEnumerator en = Devices.Enumerator();
@@ -447,14 +512,48 @@ namespace EchoAuraHelper
             IMMDevice defaultDevice;
             if (en.GetDefaultAudioEndpoint(0, 0, out defaultDevice) != 0)
                 throw new Exception("no default Windows output device found");
+            Dictionary<string, DeviceInfo> byId = new Dictionary<string, DeviceInfo>();
+            DeviceInfo captureInfo = null;
+            foreach (DeviceInfo info in Devices.List())
+            {
+                byId[info.Id] = info;
+                if (info.Id == defaultId) captureInfo = info;
+            }
+            bool virtualCapture = captureInfo != null && captureInfo.IsVirtual;
+            string captureGroup = captureInfo != null ? captureInfo.GroupKey : null;
 
+            // Double-sound guard: dedupe ids, one stream per physical group
+            // (Stereo preferred), never copy into the capture group (it plays
+            // the original directly), never render into a virtual endpoint.
+            wanted.Sort(delegate(string a, string b)
+            {
+                DeviceInfo ia, ib;
+                int ra = byId.TryGetValue(Json.GetString(a, "id") ?? "", out ia) ? Endpoint.RoleRank(ia.Role) : 1;
+                int rb = byId.TryGetValue(Json.GetString(b, "id") ?? "", out ib) ? Endpoint.RoleRank(ib.Role) : 1;
+                return ra.CompareTo(rb);
+            });
             List<string> skipped = new List<string>();
+            List<string> direct = new List<string>();
+            HashSet<string> seenIds = new HashSet<string>();
+            HashSet<string> seenGroups = new HashSet<string>();
             List<Sink> newSinks = new List<Sink>();
             foreach (string obj in wanted)
             {
                 string id = Json.GetString(obj, "id");
                 if (string.IsNullOrEmpty(id)) continue;
-                if (id == defaultId) { skipped.Add(id); continue; }
+                DeviceInfo info;
+                byId.TryGetValue(id, out info);
+                string name = info != null ? info.Name : id;
+                string group = info != null ? info.GroupKey : id;
+                if (!seenIds.Add(id)) { skipped.Add(name + ": duplicate-endpoint"); continue; }
+                if (info != null && info.IsVirtual) { skipped.Add(name + ": virtual-endpoint-is-capture-source"); continue; }
+                if (!virtualCapture && captureGroup != null && group == captureGroup)
+                {
+                    direct.Add(name);
+                    skipped.Add(name + ": direct-windows-default");
+                    continue;
+                }
+                if (!seenGroups.Add(group)) { skipped.Add(name + ": merged-sibling-endpoint"); continue; }
                 IMMDevice device;
                 int hr = en.GetDevice(id, out device);
                 if (hr != 0) throw new Exception("device not found: " + id);
@@ -471,11 +570,12 @@ namespace EchoAuraHelper
                 hr = sink.Client.GetService(ref renderIid, out render);
                 if (hr != 0) throw new Exception("GetService IAudioRenderClient failed 0x" + hr.ToString("X8"));
                 sink.Render = (IAudioRenderClient)render;
+                NameSession(sink.Client);
                 sink.SetDelay((int)Json.GetNumber(obj, "delayMs", 0));
                 newSinks.Add(sink);
             }
             if (newSinks.Count == 0)
-                throw new Exception("only the Windows default output was enabled; enable a Bluetooth device (the default output is the capture source and cannot also be a target)");
+                throw new Exception("no render target left after the double-sound guard; the Windows default device already plays directly, enable another device or set a virtual cable as the Windows default output");
 
             captureClient = Activate(defaultDevice);
             captureEvent = Native.CreateEvent(IntPtr.Zero, false, false, null);
@@ -497,7 +597,16 @@ namespace EchoAuraHelper
                 sink.Worker.IsBackground = true;
                 sink.Worker.Start();
             }
-            captureThread = new Thread(CaptureLoop);
+            // Snapshot everything the capture thread touches: a stale thread
+            // from a previous start can never push into the new sink set.
+            IAudioCaptureClient capSnapshot = capture;
+            WaveFormat fmtSnapshot = captureFormat;
+            IntPtr eventSnapshot = captureEvent;
+            List<Sink> sinkSnapshot = new List<Sink>(sinks);
+            captureThread = new Thread(delegate()
+            {
+                CaptureLoop(gen, capSnapshot, fmtSnapshot, eventSnapshot, sinkSnapshot);
+            });
             captureThread.IsBackground = true;
             captureThread.Start();
             captureClient.Start();
@@ -509,45 +618,75 @@ namespace EchoAuraHelper
                 sb.Append("\"").Append(Json.Escape(sinks[i].Id)).Append("\"");
             }
             sb.Append("],\"skippedDefault\":").Append(skipped.Count)
-              .Append(",\"sampleRate\":").Append(captureFormat.SampleRate)
+              .Append(",\"captureName\":\"").Append(Json.Escape(captureInfo != null ? captureInfo.Name : ""))
+              .Append("\",\"virtualCapture\":").Append(virtualCapture ? "true" : "false")
+              .Append(",\"direct\":[");
+            for (int i = 0; i < direct.Count; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append("\"").Append(Json.Escape(direct[i])).Append("\"");
+            }
+            sb.Append("],\"skipped\":[");
+            for (int i = 0; i < skipped.Count; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append("\"").Append(Json.Escape(skipped[i])).Append("\"");
+            }
+            sb.Append("],\"sampleRate\":").Append(captureFormat.SampleRate)
               .Append(",\"channels\":").Append(captureFormat.Channels).Append("}");
             Emit(sb.ToString());
         }
 
-        void CaptureLoop()
+        // Name the render session so EchoAura appears in the Windows volume
+        // mixer while broadcasting (it is not an output device by itself).
+        static void NameSession(IAudioClient client)
         {
-            while (running)
+            try
             {
-                Native.WaitForSingleObject(captureEvent, 200);
-                if (!running) break;
+                Guid iid = new Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD");
+                object svc;
+                if (client.GetService(ref iid, out svc) == 0)
+                    ((IAudioSessionControl)svc).SetDisplayName("EchoAura", IntPtr.Zero);
+            }
+            catch { /* naming is cosmetic, never block audio */ }
+        }
+
+        void CaptureLoop(int gen, IAudioCaptureClient cap, WaveFormat fmt,
+                         IntPtr eventHandle, List<Sink> targets)
+        {
+            while (running && gen == generation)
+            {
+                Native.WaitForSingleObject(eventHandle, 200);
+                if (!running || gen != generation) break;
                 uint packet;
-                while (running && capture.GetNextPacketSize(out packet) == 0 && packet > 0)
+                while (running && gen == generation &&
+                       cap.GetNextPacketSize(out packet) == 0 && packet > 0)
                 {
                     IntPtr data; uint frames; uint flags; ulong pos; ulong qpc;
-                    if (capture.GetBuffer(out data, out frames, out flags, out pos, out qpc) != 0) break;
-                    float[] samples = new float[frames * captureFormat.Channels];
+                    if (cap.GetBuffer(out data, out frames, out flags, out pos, out qpc) != 0) break;
+                    float[] samples = new float[frames * fmt.Channels];
                     bool silent = (flags & 2) != 0; // AUDCLNT_BUFFERFLAGS_SILENT
                     if (!silent && data != IntPtr.Zero)
                     {
-                        if (captureFormat.IsFloat && captureFormat.BitsPerSample == 32)
+                        if (fmt.IsFloat && fmt.BitsPerSample == 32)
                         {
                             Marshal.Copy(data, samples, 0, samples.Length);
                         }
-                        else if (captureFormat.BitsPerSample == 16)
+                        else if (fmt.BitsPerSample == 16)
                         {
                             short[] raw = new short[samples.Length];
                             Marshal.Copy(data, raw, 0, raw.Length);
                             for (int i = 0; i < raw.Length; i++) samples[i] = raw[i] / 32768f;
                         }
-                        else if (captureFormat.BitsPerSample == 32)
+                        else if (fmt.BitsPerSample == 32)
                         {
                             int[] raw = new int[samples.Length];
                             Marshal.Copy(data, raw, 0, raw.Length);
                             for (int i = 0; i < raw.Length; i++) samples[i] = raw[i] / 2147483648f;
                         }
                     }
-                    capture.ReleaseBuffer(frames);
-                    foreach (Sink sink in sinks) sink.Push(samples, (int)frames, captureFormat);
+                    cap.ReleaseBuffer(frames);
+                    foreach (Sink sink in targets) sink.Push(samples, (int)frames, fmt);
                 }
             }
         }
@@ -574,10 +713,11 @@ namespace EchoAuraHelper
         {
             bool wasRunning = running;
             running = false;
+            generation++;
             if (captureClient != null) { try { captureClient.Stop(); } catch { } }
             foreach (Sink sink in sinks) sink.Running = false;
-            if (captureThread != null) captureThread.Join(500);
-            foreach (Sink sink in sinks) if (sink.Worker != null) sink.Worker.Join(500);
+            if (captureThread != null) captureThread.Join(2000);
+            foreach (Sink sink in sinks) if (sink.Worker != null) sink.Worker.Join(2000);
             foreach (Sink sink in sinks) if (sink.EventHandle != IntPtr.Zero) Native.CloseHandle(sink.EventHandle);
             if (captureEvent != IntPtr.Zero) Native.CloseHandle(captureEvent);
             sinks = new List<Sink>();

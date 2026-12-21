@@ -9,6 +9,23 @@ function classifyDevice(name = '', id = '') {
   if (/analog|speaker|headphone|line|realtek|alsa/.test(s)) return 'analog';
   return 'unknown';
 }
+// One physical Bluetooth earbud exposes TWO Windows render endpoints:
+// "Headphones (Buds Stereo)" (A2DP) and "Headset (Buds Hands-Free AG Audio)"
+// (HFP). They are the same ears. Rendering the mix to both is heard twice,
+// so endpoints are grouped by physical device and only one stream per group
+// is ever opened (Stereo preferred over Hands-Free).
+function endpointInfo(name = '') {
+  const text = String(name || '').trim();
+  const lower = text.toLowerCase();
+  const isVirtual = /vb-audio|virtual cable|cable input|cable output|voicemeeter|virtual audio|echoaura/.test(lower);
+  const role = /hands-free|hands free|hfp|ag audio/.test(lower) ? 'hands-free'
+    : /stereo|a2dp/.test(lower) ? 'stereo' : 'standard';
+  const open = text.indexOf('('); const close = text.lastIndexOf(')');
+  let core = open >= 0 && close > open ? text.slice(open + 1, close) : text;
+  core = core.replace(/\b(stereo|hands[- ]free( ag audio)?|ag audio|hfp|a2dp)\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+  return { groupKey: core || lower, endpointRole: role, isVirtual };
+}
 function normalizeDevice(raw = {}) {
   const id = String(raw.id || raw.name || '').trim();
   if (!id) throw new Error('device id required');
@@ -18,6 +35,9 @@ function normalizeDevice(raw = {}) {
     id, name, kind,
     connected: raw.connected !== false,
     isDefault: !!raw.isDefault,
+    groupKey: raw.groupKey || endpointInfo(name).groupKey,
+    endpointRole: raw.endpointRole || endpointInfo(name).endpointRole,
+    isVirtual: raw.isVirtual != null ? !!raw.isVirtual : endpointInfo(name).isVirtual,
     sampleRate: clampInt(raw.sampleRate, 8000, 192000, 48000),
     channels: clampInt(raw.channels, 1, 8, 2),
     volume: clampNum(raw.volume, 0, 1.5, 0.8),
@@ -49,4 +69,4 @@ function bluetoothWarning(devices) {
   if (n === 3) return 'Three Bluetooth A2DP streams on one radio can stutter. A second dongle helps.';
   return null;
 }
-module.exports = { KINDS, classifyDevice, normalizeDevice, dedupeDevices, sortDevices, estimateLatencyMs, bluetoothWarning, clampNum, clampInt };
+module.exports = { KINDS, classifyDevice, endpointInfo, normalizeDevice, dedupeDevices, sortDevices, estimateLatencyMs, bluetoothWarning, clampNum, clampInt };

@@ -7,10 +7,10 @@ try { electron = require('electron'); } catch { electron = null; }
 const { BroadcastEngine } = require('../core/engine');
 const backends = require('../core/backends');
 const { JsonStore } = require('../core/store');
-const { WindowsHelperClient } = require('../core/windows-helper');
+const { WindowsHelperClient, planWindowsBroadcast } = require('../core/windows-helper');
 
 const engine = new BroadcastEngine();
-let store = null; let combineModuleIndex = null; let windowsHelper = null;
+let store = null; let combineModuleIndex = null; let windowsHelper = null; let lastBackend = null;
 function helperPath() {
   // Packaged: helper ships via extraResources next to the app (not in asar).
   if (electron && electron.app && electron.app.isPackaged) return path.join(process.resourcesPath, 'EchoAuraHelper.exe');
@@ -70,22 +70,42 @@ function registerIpc(ipcMain) {
   });
   ipcMain.handle('echoaura:auto-align', () => engine.autoAlign());
   ipcMain.handle('echoaura:start', async () => {
+    if (engine.running) return { ...engine.status(), backend: lastBackend, alreadyRunning: true };
     let backend;
     if (process.platform === 'win32') {
-      // Real helper first: only report running when WASAPI fan-out started.
-      const event = await getWindowsHelper().start(engine.devices);
-      backend = { mode: 'wasapi-loopback-fanout', devices: event.devices, skippedDefault: event.skippedDefault };
+      // One stream per physical device; the Windows default group already
+      // plays directly and never receives a second copy (double sound).
+      const plan = planWindowsBroadcast(engine.devices);
+      if (!plan.targets.length && !plan.direct.length) {
+        throw new Error('enable at least one connected device');
+      }
+      let event = { devices: [] };
+      if (plan.targets.length) {
+        // Real helper first: only report running when WASAPI fan-out started.
+        event = await getWindowsHelper().start(engine.devices);
+      }
+      backend = {
+        mode: plan.targets.length ? 'wasapi-loopback-fanout' : 'direct-default-only',
+        devices: event.devices,
+        captureName: event.captureName || (plan.capture && plan.capture.name) || null,
+        virtualCapture: event.virtualCapture != null ? event.virtualCapture : plan.virtualCapture,
+        audibleCapture: plan.audibleCapture,
+        direct: plan.direct.map(d => d.name),
+        skipped: plan.skipped,
+      };
     } else if (process.platform === 'linux') {
       backend = await applyLinuxBroadcast();
     } else {
       backend = { mode: backends.platformCapabilities(process.platform).backend };
     }
     engine.start();
+    lastBackend = backend;
     return { ...engine.status(), backend };
   });
   ipcMain.handle('echoaura:stop', async () => {
     if (process.platform === 'linux') await stopLinuxBroadcast();
-    if (process.platform === 'win32') await getWindowsHelper().stop();
+    if (process.platform === 'win32' && windowsHelper) await windowsHelper.stop();
+    lastBackend = null;
     return engine.stop();
   });
   ipcMain.handle('echoaura:status', () => ({ ...engine.status(), capabilities: backends.platformCapabilities(process.platform) }));
@@ -96,11 +116,20 @@ function registerIpc(ipcMain) {
 }
 if (electron && electron.app) {
   const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage } = electron;
+  // A second EchoAura instance would open a second helper and render a
+  // second copy of the mix into the same earbuds. Allow exactly one.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+  } else {
+  let mainWindow = null;
+  app.on('second-instance', () => {
+    if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); }
+  });
   app.whenReady().then(() => {
     store = new JsonStore(path.join(app.getPath('userData'), 'settings.json'));
     registerIpc(ipcMain);
-    const win = new BrowserWindow({
-      width: 1180, height: 800, minWidth: 860, minHeight: 600, backgroundColor: '#141218',
+    const win = mainWindow = new BrowserWindow({
+      width: 1180, height: 800, minWidth: 860, minHeight: 600, backgroundColor: '#1b1b1f',
       title: 'EchoAura', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
     });
     win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -109,11 +138,13 @@ if (electron && electron.app) {
       tray.setToolTip('EchoAura');
       tray.setContextMenu(Menu.buildFromTemplate([
         { label: 'Open EchoAura', click: () => win.show() },
-        { label: 'Stop broadcast', click: () => engine.stop() },
+        { label: 'Stop broadcast', click: async () => { if (windowsHelper) await windowsHelper.stop(); engine.stop(); } },
         { type: 'separator' }, { label: 'Quit', click: () => app.quit() },
       ]));
     } catch { /* tray is optional */ }
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => { if (windowsHelper) windowsHelper.dispose(); });
+  }
 }
 module.exports = { engine, listDevices, listApps, registerIpc, helperPath };

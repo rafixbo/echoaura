@@ -129,3 +129,59 @@ test('helper client surfaces real helper errors',async()=>{
   const client=new WH.WindowsHelperClient('helper.exe',fakeHelper(['{"event":"error","message":"only the Windows default output was enabled"}']));
   await assert.rejects(()=>client.start([dev('a',{enabled:true})]),/default output/);
 });
+
+test('endpoint grouping: stereo and hands-free are one physical earbud',()=>{
+  assert.equal(D.endpointInfo('Headphones (Galaxy Buds Stereo)').groupKey,'galaxy buds');
+  assert.equal(D.endpointInfo('Headset (Galaxy Buds Hands-Free AG Audio)').groupKey,'galaxy buds');
+  assert.equal(D.endpointInfo('Headphones (Galaxy Buds Stereo)').endpointRole,'stereo');
+  assert.equal(D.endpointInfo('Headset (Galaxy Buds Hands-Free AG Audio)').endpointRole,'hands-free');
+});
+test('endpoint grouping: virtual cable detected',()=>{
+  assert.equal(D.endpointInfo('CABLE Input (VB-Audio Virtual Cable)').isVirtual,true);
+  assert.equal(D.endpointInfo('Speakers (Realtek(R) Audio)').isVirtual,false);
+});
+const budsStereo={id:'st',name:'Headphones (Buds Stereo)',enabled:true};
+const budsHandsFree={id:'hf',name:'Headset (Buds Hands-Free AG Audio)',enabled:true};
+test('plan: earbud is Windows default, no second copy to sibling endpoint',()=>{
+  const plan=WH.planWindowsBroadcast([{...budsStereo,isDefault:true},budsHandsFree,
+    {id:'spk',name:'Speakers (Realtek Audio)',enabled:true}]);
+  assert.deepEqual(plan.targets.map(d=>d.id),['spk']);
+  assert.deepEqual(plan.direct.map(d=>d.id),['st']);
+  assert.ok(plan.skipped.some(x=>x.reason==='merged-sibling-endpoint'));
+  assert.equal(plan.audibleCapture,false);
+});
+test('plan: single earbud default only is direct, zero render targets',()=>{
+  const plan=WH.planWindowsBroadcast([{...budsStereo,isDefault:true},budsHandsFree]);
+  assert.equal(plan.targets.length,0);
+  assert.equal(plan.direct.length,1);
+});
+test('plan: speakers default, earbud gets exactly one stream (stereo)',()=>{
+  const plan=WH.planWindowsBroadcast([
+    {id:'spk',name:'Speakers (Realtek Audio)',enabled:false,isDefault:true},
+    budsHandsFree,budsStereo]);
+  assert.deepEqual(plan.targets.map(d=>d.id),['st']);
+  assert.equal(plan.audibleCapture,true);
+});
+test('plan: virtual cable default captures inaudibly, all devices one copy',()=>{
+  const plan=WH.planWindowsBroadcast([
+    {id:'cable',name:'CABLE Input (VB-Audio Virtual Cable)',enabled:true,isDefault:true},
+    budsStereo,budsHandsFree,{id:'spk',name:'Speakers (Realtek Audio)',enabled:true}]);
+  assert.equal(plan.virtualCapture,true);
+  assert.deepEqual(plan.targets.map(d=>d.id).sort(),['spk','st']);
+  assert.equal(plan.direct.length,0);
+});
+test('plan: duplicate endpoint id opened once',()=>{
+  const plan=WH.planWindowsBroadcast([budsStereo,{...budsStereo}]);
+  assert.equal(plan.targets.length,1);
+  assert.ok(plan.skipped.some(x=>x.reason==='duplicate-endpoint'));
+});
+test('plan: virtual endpoint is never a render target',()=>{
+  const plan=WH.planWindowsBroadcast([
+    {id:'cable',name:'CABLE Input (VB-Audio Virtual Cable)',enabled:true},budsStereo]);
+  assert.deepEqual(plan.targets.map(d=>d.id),['st']);
+});
+test('start command excludes direct default group',()=>{
+  const cmd=WH.buildStartCommand([{...budsStereo,isDefault:true},budsHandsFree,
+    {id:'spk',name:'Speakers (Realtek Audio)',enabled:true,volume:0.5}]);
+  assert.deepEqual(cmd.devices.map(d=>d.id),['spk']);
+});
