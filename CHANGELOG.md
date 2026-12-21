@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 - 2026-12-21
+- Windows helper no longer crashes listing devices on machines with no
+  audio endpoint (CI runners, headless PCs): returns an empty list.
+- Release workflow publishes built platforms even if one runner is
+  cancelled; CI/release matrices no longer fail-fast.
+
 ## 1.2.0 - 2026-12-21
 - Fix double sound in Bluetooth earbuds: Stereo and Hands-Free endpoints of
   one physical earbud are grouped, exactly one stream per device is opened

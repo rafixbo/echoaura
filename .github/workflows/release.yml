@@ -5,6 +5,7 @@ permissions: { contents: write }
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -36,6 +37,9 @@ jobs:
             dist/*.dmg
           if-no-files-found: error
   publish:
+    # Publish whatever platforms built; one cancelled runner must not
+    # block the Windows installer users are waiting for.
+    if: ${{ !cancelled() }}
     needs: build
     runs-on: ubuntu-latest
     steps:

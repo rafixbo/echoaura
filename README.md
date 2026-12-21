@@ -41,8 +41,8 @@ Windows and macOS play to one output at a time. VoiceMeeter needs a virtual driv
 
 ## Install
 Download from [Releases](https://github.com/rafixbo/echoaura/releases/latest):
-- **Windows:** `EchoAura Setup 1.2.0.exe` (or portable exe)
-- **Linux:** `EchoAura-1.2.0.AppImage` or `.deb` (needs PipeWire/PulseAudio + `pactl`)
+- **Windows:** `EchoAura Setup 1.2.1.exe` (or portable exe)
+- **Linux:** `EchoAura-1.2.1.AppImage` or `.deb` (needs PipeWire/PulseAudio + `pactl`)
 - **macOS:** `.dmg` (broadcast via a Multi-Output Device — see FAQ)
 
 From source:

@@ -284,19 +284,29 @@ namespace EchoAuraHelper
 
         public static string DefaultId(IMMDeviceEnumerator en)
         {
-            IMMDevice device;
-            if (en.GetDefaultAudioEndpoint(0, 0, out device) != 0) return null; // eRender, eConsole
-            string id; device.GetId(out id);
-            return id;
+            try
+            {
+                IMMDevice device;
+                if (en.GetDefaultAudioEndpoint(0, 0, out device) != 0) return null; // eRender, eConsole
+                string id; device.GetId(out id);
+                return id;
+            }
+            catch { return null; } // no audio device (CI runner, headless PC)
         }
 
         public static List<DeviceInfo> List()
         {
             List<DeviceInfo> result = new List<DeviceInfo>();
-            IMMDeviceEnumerator en = Enumerator();
+            IMMDeviceEnumerator en;
+            try { en = Enumerator(); }
+            catch { return result; } // audio service unavailable: empty list, not a crash
             string defaultId = DefaultId(en);
             IMMDeviceCollection collection;
-            if (en.EnumAudioEndpoints(0, 1, out collection) != 0) return result;
+            try
+            {
+                if (en.EnumAudioEndpoints(0, 1, out collection) != 0) return result;
+            }
+            catch { return result; } // Element not found on device-less machines
             uint count; collection.GetCount(out count);
             PropertyKey nameKey = new PropertyKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
             for (uint i = 0; i < count; i++)
